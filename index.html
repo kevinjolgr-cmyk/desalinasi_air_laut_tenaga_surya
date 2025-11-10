@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Game: Desalinasi Tenaga Surya (p5.js)</title>
+    <script src="https://cdn.jsdelivr.net/npm/p5@1.6.0/lib/p5.min.js"></script>
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        font-family: system-ui, Segoe UI, Roboto, Arial;
+      }
+      #container {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        padding: 8px;
+      }
+      .panel {
+        background: #fff8;
+        backdrop-filter: blur(6px);
+        border-radius: 10px;
+        padding: 8px;
+        margin: 6px;
+        max-width: 980px;
+        width: 100%;
+      }
+      #ui {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      button {
+        padding: 8px 12px;
+        border-radius: 8px;
+        border: 1px solid #ccc;
+        background: #f5f5f5;
+      }
+      .hint {
+        font-size: 13px;
+        color: #333;
+      }
+      canvas {
+        border-radius: 10px;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="container">
+      <h2>Game: Desalinasi Air Laut Tenaga Surya</h2>
+      <div class="panel">
+        <div id="ui">
+          <div class="hint">
+            <strong>Tujuan:</strong> Hasilkan sebanyak mungkin air tawar sebelum
+            waktu habis.
+          </div>
+          <div id="score" class="hint">Skor: 0</div>
+          <div id="water" class="hint">Air Tawar: 0 L</div>
+          <div id="time" class="hint">Waktu: 60 s</div>
+          <button id="btnStart">Mulai</button>
+          <button id="btnReset">Reset</button>
+        </div>
+        <div class="hint" style="margin-top: 8px;">
+          Cara main: Klik panel surya untuk kumpulkan energi. Geser matahari
+          (klik dan tarik) untuk atur intensitas. Gunakan energi untuk
+          memanaskan air di kolam (geser slider energi). Bila suhu cukup tinggi,
+          proses distilasi akan menghasilkan air tawar.
+        </div>
+      </div>
+
+      <div id="sketch" class="panel"></div>
+
+      <div class="panel hint">
+        Siap embed ke Google Sites: upload file HTML ini ke hosting (GitHub
+        Pages, Netlify) lalu embed dengan
+        <code>&lt;iframe src="URL"&gt;&lt;/iframe&gt;</code>. Google Sites tidak
+        selalu mengizinkan script mentah dalam kotak "Embed" — jadi hosting
+        external + iframe jauh lebih stabil.
+      </div>
+    </div>
+
+    <script>
+      /*
+  Single-file p5.js game.
+  - Klik "Mulai" untuk mulai.
+  - Klik panel surya untuk mengumpulkan energi (dapatkan \u2013 energi akan bertambah).
+  - Klik & drag matahari untuk mengubah posisinya (mempengaruhi intensitas sinar ke panel).
+  - Gunakan slider energi (di canvas) untuk memindahkan energi ke pemanas kolam.
+  - Bila suhu kolam tinggi dan ada "uap" yang menumpu ke kondensor, air tawar dihasilkan.
+*/
+
+      let canvasW = 900,
+        canvasH = 520;
+      let panels = [];
+      let sun;
+      let pool;
+      let score = 0;
+      let freshwater = 0;
+      let timeLeft = 60;
+      let running = false;
+      let energy = 0; // total energy stored
+      let heating = 0; // energy allocated to heating
+      let lastTick = 0;
+
+      function setup() {
+        let c = createCanvas(canvasW, canvasH);
+        c.parent("sketch");
+        initGame();
+        frameRate(30);
+
+        select("#btnStart").mousePressed(() => {
+          if (!running) {
+            running = true;
+            lastTick = millis();
+            loop();
+          }
+        });
+        select("#btnReset").mousePressed(() => {
+          resetGame();
+        });
+      }
+
+      function initGame() {
+        // create 3 solar panels
+        panels = [];
+        for (let i = 0; i < 3; i++) {
+          panels.push({
+            x: 140 + 220 * i,
+            y: 120,
+            w: 180,
+            h: 90,
+            eff: random(0.7, 1.0),
+            active: false,
+          });
+        }
+        sun = { x: width - 140, y: 90, dragging: false, basePower: 1.0 };
+        pool = { x: 120, y: 320, w: 660, h: 120, temp: 25, area: 1.0 };
+        score = 0;
+        freshwater = 0;
+        timeLeft = 60;
+        energy = 0;
+        heating = 0;
+        running = false;
+        noLoop();
+        updateUI();
+      }
+
+      function resetGame() {
+        initGame();
+      }
+
+      function updateUI() {
+        select("#score").html("Skor: " + floor(score));
+        select("#water").html("Air Tawar: " + nf(freshwater, 0, 1) + " L");
+        select("#time").html("Waktu: " + floor(timeLeft) + " s");
+      }
+
+      function draw() {
+        background(220, 235, 255);
+        drawSun();
+        drawPanels();
+        drawPool();
+        drawUIControls();
+
+        if (running) {
+          let now = millis();
+          let dt = (now - lastTick) / 1000.0;
+          if (dt > 0.5) dt = 0.5;
+          lastTick = now;
+          timeLeft -= dt;
+          if (timeLeft <= 0) {
+            running = false;
+            timeLeft = 0;
+            noLoop();
+          }
+
+          // sun intensity depends on y position (higher = more intensity)
+          let sunIntensity = constrain(
+            map(height - sun.y, 0, height, 0.3, 1.6),
+            0,
+            2
+          );
+
+          // panels generate energy when clicked active
+          for (let p of panels) {
+            // power = base * eff * sunIntensity
+            if (p.active) {
+              let gen = p.eff * sunIntensity * 8 * dt; // energy units per second
+              energy += gen;
+              score += gen * 0.5; // small passive scoring
+            }
+          }
+
+          // heating consumes allocated energy
+          let heatConsume = min(heating * dt, energy);
+          energy -= heatConsume;
+          // heating effect increases pool temp based on consumed heat
+          pool.temp += heatConsume * 0.08 * pool.area;
+          // environment cools slowly
+          pool.temp -= 0.02 * dt * (pool.temp - 25);
+
+          // distillation: if temp > 60 produce vapor -> condense
+          if (pool.temp > 60) {
+            let vapor = (pool.temp - 60) * 0.015 * dt * pool.area; // liters per second
+            // condensing efficiency depends on distance between pool and condenser (we'll pin condenser near top-left)
+            let condenserEff = 0.85;
+            let produced = vapor * condenserEff;
+            freshwater += produced;
+            score += produced * 20;
+          }
+
+          // small passive drift
+          score += energy * 0.02 * dt;
+
+          updateUI();
+        }
+
+        // draw HUD text of energy & heating
+        push();
+        fill(0);
+        textSize(14);
+        text("Energi: " + nf(energy, 0, 1), 20, 20);
+        text("Energi untuk Pemanas: " + nf(heating, 0, 1), 20, 40);
+        pop();
+      }
+
+      function drawSun() {
+        // sun glows, user can drag
+        noStroke();
+        let r = 46;
+        for (let i = 6; i > 0; i--) {
+          fill(255, 220, 50, 80 - i * 8);
+          ellipse(sun.x, sun.y, r + i * 18, r + i * 18);
+        }
+        fill(255, 205, 50);
+        ellipse(sun.x, sun.y, 70, 70);
+        // rays
+        push();
+        translate(sun.x, sun.y);
+        stroke(255, 210, 80, 160);
+        strokeWeight(2);
+        for (let a = 0; a < 360; a += 30) {
+          line(
+            50 * cos(radians(a)),
+            50 * sin(radians(a)),
+            80 * cos(radians(a)),
+            80 * sin(radians(a))
+          );
+        }
+        pop();
+      }
+
+      function drawPanels() {
+        // draw 3 panels
+        for (let p of panels) {
+          push();
+          translate(p.x, p.y);
+          stroke(60);
+          fill(30, 60, 110);
+          rect(-p.w / 2, -p.h / 2, p.w, p.h, 8);
+          // cells grid
+          fill(20, 40, 90);
+          let cols = 6,
+            rows = 3;
+          let cw = (p.w - 16) / cols,
+            ch = (p.h - 16) / rows;
+          for (let i = 0; i < cols; i++)
+            for (let j = 0; j < rows; j++)
+              rect(
+                -p.w / 2 + 8 + i * cw,
+                -p.h / 2 + 8 + j * ch,
+                cw - 4,
+                ch - 4,
+                3
+              );
+          // label
+          noStroke();
+          fill(255);
+          textSize(12);
+          textAlign(CENTER, CENTER);
+          text("Panel \nEff: " + nf(p.eff, 0, 2), 0, p.h / 2 + 14);
+          // highlight when active
+          if (p.active) {
+            noFill();
+            stroke(255, 200, 80);
+            strokeWeight(3);
+            rect(-p.w / 2, -p.h / 2, p.w, p.h, 8);
+          }
+          pop();
+        }
+      }
+
+      function drawPool() {
+        // basin
+        push();
+        translate(pool.x, pool.y);
+        // water color based on temp
+        let t = constrain(pool.temp, 20, 100);
+        let col = lerpColor(
+          color(40, 120, 200),
+          color(200, 80, 60),
+          (t - 20) / 80
+        );
+        fill(col);
+        stroke(40);
+        rect(0, 0, pool.w, pool.h, 12);
+        // temperature text
+        noStroke();
+        fill(255);
+        textSize(14);
+        textAlign(LEFT, TOP);
+        text("Suhu: " + nf(pool.temp, 0, 1) + " °C", 8, 6);
+        // show steam if hot
+        if (pool.temp > 60) {
+          for (let i = 0; i < 6; i++) {
+            let x = random(20, pool.w - 20);
+            let y = -random(20, 120);
+            fill(255, 200, 200, 160);
+            ellipse(x, y, random(20, 36), random(28, 60));
+          }
+        }
+        pop();
+
+        // condenser (simple) at top-left corner
+        push();
+        translate(60, 60);
+        fill(180);
+        stroke(100);
+        rect(-40, -20, 120, 40, 8);
+        noStroke();
+        fill(0);
+        textSize(12);
+        textAlign(LEFT, CENTER);
+        text("Kondensor", -30, 0);
+        pop();
+      }
+
+      function drawUIControls() {
+        // draw simple energy slider at right side
+        push();
+        let x = width - 200,
+          y = 220;
+        fill(255);
+        stroke(120);
+        rect(x - 8, y - 8, 160, 120, 10);
+        noStroke();
+        fill(0);
+        textSize(12);
+        textAlign(LEFT);
+        text("Atur energi ke pemanas", x + 6, y + 8);
+        // slider bar
+        let sx = x + 10,
+          sy = y + 40,
+          sw = 140;
+        stroke(140);
+        line(sx, sy + 10, sx + sw, sy + 10);
+        // slider knob position based on heating value (0..energy*1)
+        let maxAlloc = min(energy + heating, 100); // show capacity
+        let frac = maxAlloc > 0 ? heating / maxAlloc : 0;
+        let kx = sx + frac * sw;
+        fill(80);
+        ellipse(kx, sy + 10, 14, 14);
+        // click/capture area
+        pop();
+
+        // draw simple buttons for each panel
+        push();
+        translate(0, 0);
+        for (let i = 0; i < panels.length; i++) {
+          let p = panels[i];
+          // draw small clickable instruction
+          fill(0);
+          textSize(12);
+          textAlign(LEFT);
+          text(
+            "Klik panel " + (i + 1) + " untuk kumpulkan energi",
+            20,
+            160 + 18 * i
+          );
+        }
+        pop();
+      }
+
+      function mousePressed() {
+        // check sun drag
+        if (dist(mouseX, mouseY, sun.x, sun.y) < 40) {
+          sun.dragging = true;
+        }
+        // check panels
+        for (let p of panels) {
+          let dx = mouseX - p.x,
+            dy = mouseY - p.y;
+          if (abs(dx) < p.w / 2 && abs(dy) < p.h / 2) {
+            p.active = !p.active;
+          }
+        }
+
+        // slider area click
+        let sx = width - 200 + 10,
+          sy = 220 + 40,
+          sw = 140;
+        if (
+          mouseX > sx - 10 &&
+          mouseX < sx + sw + 10 &&
+          mouseY > sy &&
+          mouseY < sy + 30
+        ) {
+          // set heating proportionally to click
+          let maxAlloc = min(energy + heating, 100);
+          let frac = constrain((mouseX - sx) / sw, 0, 1);
+          heating = frac * maxAlloc;
+        }
+      }
+
+      function mouseDragged() {
+        if (sun.dragging) {
+          sun.x = constrain(mouseX, 80, width - 60);
+          sun.y = constrain(mouseY, 40, 200);
+        }
+      }
+
+      function mouseReleased() {
+        sun.dragging = false;
+      }
+
+      // also support keyboard for quick actions
+      function keyPressed() {
+        if (key === " ") {
+          // space toggles first panel
+          panels[0].active = !panels[0].active;
+        }
+        if (key === "S") {
+          if (!running) {
+            running = true;
+            lastTick = millis();
+            loop();
+          }
+        }
+      }
+    </script>
+  </body>
+</html>
